@@ -3,11 +3,12 @@ package main
 import (
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"time"
 )
+
+var target = "https://www.youtube.com"
 
 func main() {
 	port := os.Getenv("PORT")
@@ -15,74 +16,40 @@ func main() {
 		port = "8080"
 	}
 
-	proxy := &http.Server{
+	srv := &http.Server{
 		Addr:              ":" + port,
 		Handler:           http.HandlerFunc(handle),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
 	log.Printf("proxy listening on :%s", port)
-	log.Fatal(proxy.ListenAndServe())
+	log.Fatal(srv.ListenAndServe())
 }
 
 func handle(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodConnect {
-		handleConnect(w, r)
-		return
-	}
-	handleHTTP(w, r)
-}
-
-func handleConnect(w http.ResponseWriter, r *http.Request) {
-	dest, err := net.DialTimeout("tcp", r.Host, 10*time.Second)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+	if r.URL.Path == "/__ping" {
+		w.Write([]byte("ok"))
 		return
 	}
 
-	hj, ok := w.(http.Hijacker)
-	if !ok {
-		dest.Close()
-		http.Error(w, "hijack unsupported", http.StatusInternalServerError)
-		return
-	}
-	client, _, err := hj.Hijack()
-	if err != nil {
-		dest.Close()
-		return
+	client := &http.Client{
+		Timeout: 20 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}
 
-	client.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
-
-	go func() {
-		defer dest.Close()
-		defer client.Close()
-		io.Copy(dest, client)
-	}()
-	go func() {
-		defer dest.Close()
-		defer client.Close()
-		io.Copy(client, dest)
-	}()
-}
-
-func handleHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Host == "" {
-		http.Error(w, "absolute URI required", http.StatusBadRequest)
-		return
-	}
-
-	req, err := http.NewRequest(r.Method, r.URL.String(), r.Body)
+	req, err := http.NewRequest(r.Method, target+r.URL.RequestURI(), r.Body)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	req.Header = r.Header.Clone()
+	req.Header.Set("Host", "www.youtube.com")
 	req.Header.Del("Proxy-Connection")
-	req.Header.Del("Proxy-Authenticate")
 	req.Header.Del("Proxy-Authorization")
 
-	resp, err := http.DefaultTransport.RoundTrip(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
